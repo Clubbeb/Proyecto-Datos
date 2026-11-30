@@ -1,10 +1,28 @@
 # Predicción in-game del resultado de partidos del Mundial 2026
 
-Proyecto de INF-396 (Ciencia de Datos, USM) Catalina Yañez y María-Belén Segura
+Proyecto de INF-396 (Ciencia de Datos, USM). Catalina Yañez y María-Belén Segura.
 
-Estimamos la probabilidad de victoria, empate o derrota al minuto 90 de un partido del Mundial 2026 a partir de su estado en los minutos 15, 30, 45, 60 y 75: marcador, xG, tiros, tiros al arco y contexto previo (Elo, ranking FIFA, valor del plantel). Compararemos Regresión Logística, SVM y KNN.
+Estimamos la probabilidad de que un partido del Mundial 2026 termine en victoria del equipo A, empate o victoria del equipo B a los 90 minutos, a partir de su estado en los minutos 15, 30, 45, 60 y 75: marcador parcial, xG, tiros y tiros al arco acumulados, más el contexto previo al partido (Elo, ranking FIFA, valor del plantel, anfitrión, descanso y fase). Comparamos Regresión Logística, SVM y KNN, y como extensión una Regresión Logística ordinal, con validación cruzada agrupada por partido.
 
-## 1. Preparar el entorno
+**Informe:** [`report/informe.pdf`](report/informe.pdf) (fuente LaTeX en `report/`).
+
+**Resultados principales** (promedio de los cinco checkpoints):
+
+| Modelo | Variables | Accuracy | Log-loss | RPS |
+| --- | --- | --- | --- | --- |
+| Prior (frecuencias de clase) | — | 44,2 % | 1,074 | 0,224 |
+| Regresión Logística | solo marcador | 57,5 % | 0,882 | 0,166 |
+| Regresión Logística | + xG y tiros | 61,0 % | 0,856 | 0,157 |
+| Regresión Logística | + contexto previo | 64,6 % | 0,759 | 0,131 |
+
+- El contexto previo es lo que más aporta, sobre todo al inicio: en la comparación pareada su mejora es significativa en los minutos 15 y 30 para los tres modelos.
+- El xG y los tiros mejoran un poco entre el 15' y el 60', pero con 104 partidos la mejora no es significativa.
+- Los modelos con contexto rinden parecido entre sí; se prefiere la Regresión Logística por ser la más simple.
+- Los empates se subestiman: un partido empatado en el minuto 75 termina empatado el 52 % de las veces, pero los modelos le asignan una probabilidad de empate de solo 0,35 a 0,40.
+
+## 1. Requisitos e instalación
+
+Python 3.11 o superior. Las dependencias están en `requirements.txt`; scikit-learn queda fijo en 1.9.1 porque el SVM usa `SVC(probability=True)`, obsoleto desde esa versión.
 
 ```bash
 git clone https://github.com/Clubbeb/Proyecto-Datos
@@ -21,7 +39,7 @@ Los datos **no están en el repositorio** (la carpeta `data/` está en `.gitigno
 | Carpeta | Dataset | Contenido |
 | --- | --- | --- |
 | `data/d1/` | [FIFA World Cup 2026 – Overview, Results & Stats](https://www.kaggle.com/datasets/binyoh/fifa-world-cup-2026-overview-results-and-stats) (≈30 MB) | Un JSON por partido desde la API de FotMob, con cada tiro, su minuto y su xG |
-| `data/d2/` | [FIFA World Cup 2026 Dataset](https://www.kaggle.com/datasets/mominullptr/fifa-world-cup-2026-dataset) (≈340 KB) | CSV con partidos, marcadores, eventos y contexto previo (Elo, ranking, valor del plantel) |
+| `data/d2/` | [FIFA World Cup 2026 Dataset](https://www.kaggle.com/datasets/mominullptr/fifa-world-cup-2026-dataset) (≈340 KB) | CSV con partidos, marcadores y contexto previo (Elo, ranking, valor del plantel) |
 
 Descomprímelos así (cambia la ruta por la de tus descargas):
 
@@ -34,44 +52,61 @@ unzip RUTA/AL/ZIP_DE_D2.zip -d data/d2
 Verifica que quedaron bien:
 
 - `ls data/d1` debe mostrar `comp  matches  players  teams`, y `data/d1/matches/` debe tener 104 archivos `match_data_*.json`.
-- `ls data/d2` debe mostrar `matches.csv`, `match_events.csv` y `match_prediction_features.csv`, entre otros.
+- `ls data/d2` debe mostrar `matches.csv`, `matches_detailed.csv` y `match_prediction_features.csv`, entre otros.
 
-## 3. Ejecutar los notebooks en orden
+## 3. Reproducir todo
 
-Cada notebook guarda su resultado en `data/processed/` y el siguiente lo lee. Ábrelos y usa **Run All**.
-
-| Notebook | Qué hace | Genera |
-| --- | --- | --- |
-| `notebooks/02_union_partidos.ipynb` | Empareja los partidos de D1 y D2 por selecciones y fecha | `mapa_d1_d2.csv` |
-| `notebooks/03_tiros_y_dataset.ipynb` | Lee los 104 JSON de FotMob; calcula tiros, tiros al arco, xG y goles acumulados por checkpoint; arma la etiqueta; agrega el contexto previo y calcula las diferencias A − B | `estado_d1.csv`, `instances.csv` |
-
-
-**Resultado:** `data/processed/instances.csv`, con **520 instancias** (104 partidos × 5 checkpoints) y sin valores faltantes.
-
-## 4. Correr los experimentos
+Desde la raíz del repositorio (unos 3 minutos):
 
 ```bash
-python scripts/04_modelos.py                  # unos 2 minutos
-python scripts/04_modelos.py --repeticiones 5 # más repeticiones
+bash ejecutar_todo.sh
 ```
 
-Se ejecuta desde la raíz del repositorio y lee `data/processed/instances.csv`. Genera en `results/`:
+Ejecuta los scripts en este orden. Cada uno se puede correr por separado con `python scripts/NOMBRE.py`, siempre desde la raíz del repo, una vez que existen los archivos que lee.
 
-| Archivo | Contenido |
-| --- | --- |
-| `tabla_log_loss.csv`, `tabla_accuracy.csv`, `tabla_rps.csv` | Métricas por modelo, conjunto de variables y checkpoint |
-| `resultados.csv` | Todas las métricas, con intervalos de confianza del 95 % (bootstrap por partido) |
-| `mejora_vs_base.csv` | Diferencia de log-loss al agregar cada bloque de variables |
-| `metricas_por_checkpoint.png` | Log-loss y accuracy por checkpoint |
+| Script | Qué hace | Lee | Genera |
+| --- | --- | --- | --- |
+| `02_union_partidos.py` | Empareja los partidos de D1 y D2 por selecciones y fecha (±1 día) | `data/d1`, `data/d2` | `data/processed/mapa_d1_d2.csv` |
+| `03_construir_dataset.py` | Acumula tiros, tiros al arco, xG y goles hasta cada checkpoint, arma la etiqueta y agrega el contexto previo | `data/d1`, `data/d2`, mapa | `data/processed/instances.csv` (520 instancias) |
+| `08_exploracion.py` | Análisis exploratorio | `instances.csv` | `results/fig_exploracion.png`, `exploracion.csv` |
+| `04_modelos.py` | Entrena y evalúa los cuatro modelos con los tres conjuntos de variables; IC 95 % por bootstrap de partidos | `instances.csv` | `results/tabla_*.csv`, `resultados.csv`, `predicciones.csv`, `mejora_vs_base.csv` |
+| `05_figura_informe.py` | Log-loss de la Regresión Logística por checkpoint, con IC | `resultados.csv` | `report/fig_logloss_ic.png` |
+| `06_comparacion_pareada.py` | Diferencias pareadas entre conjuntos de variables y entre modelos (objetivo 2) | `predicciones.csv` | `results/comparacion_pareada.csv`, `fig_comparacion_pareada.png` |
+| `07_empates_calibracion.py` | Análisis de empates, matriz de confusión y calibración (ECE) | `predicciones.csv`, `instances.csv` | `results/empates.csv`, `calibracion.csv`, `fig_empates.png`, `fig_calibracion.png` |
 
-## 5. Convenciones del proyecto
+`04_modelos.py` acepta `--repeticiones N` (por defecto 3) para promediar más particiones de la validación cruzada; `06_comparacion_pareada.py` acepta `--remuestreos N` (por defecto 1000).
+
+## 4. Estructura del repositorio
+
+```
+├── ejecutar_todo.sh        reproduce el proyecto completo
+├── requirements.txt
+├── scripts/
+│   ├── comun.py            definiciones compartidas: checkpoints, variables, métricas, bootstrap
+│   ├── ordinal.py          Regresión Logística ordinal (odds proporcionales), compatible con scikit-learn
+│   └── 02_ ... 08_*.py     etapas del proyecto (tabla de la sección 3)
+├── notebooks/              desarrollo exploratorio de la preparación de datos (02 y 03);
+│                           los scripts 02 y 03 son su versión final y generan los mismos archivos
+├── results/                tablas y figuras generadas por los scripts
+├── report/                 informe en LaTeX (informe.tex, referencias.bib, figuras) y su PDF
+└── data/                   no versionada: datos de Kaggle y data/processed/
+```
+
+## 5. Metodología en breve
+
+- **Instancia:** un par (partido, checkpoint) → 104 × 5 = 520 instancias.
+- **Conjuntos de variables** (acumulativos): `base` = minuto, diferencia de goles y diferencia de goles × t/90; `+juego` = diferencias de xG, tiros y tiros al arco; `+contexto` = diferencia de Elo, log-cociente de ranking FIFA y de valor del plantel, anfitrión, días de descanso y fase eliminatoria.
+- **Validación:** `StratifiedGroupKFold` de 5 folds agrupada por partido (las cinco instancias de un partido nunca se reparten entre entrenamiento y prueba); hiperparámetros por log-loss con una validación interna también agrupada; 3 repeticiones con semillas distintas.
+- **Métricas:** accuracy, log-loss y RPS por checkpoint, con IC 95 % por bootstrap de partidos; ECE por clase para la calibración.
+
+## 6. Convenciones
 
 - **Equipo A** = el listado como local en el fixture; **equipo B** = el visitante. Todas las variables de equipo son diferencias **A − B**.
-- **Etiqueta `y`:** resultado al minuto 90 → `0` = gana A, `1` = empate, `2` = gana B. Los partidos con prórroga o penales cuentan como empate.
+- **Etiqueta `y`:** resultado al minuto 90 → `0` = gana A, `1` = empate, `2` = gana B. Los partidos que se definieron en prórroga o penales cuentan como empate.
 - **Checkpoints:** 15, 30, 45, 60 y 75. El 45 incluye el tiempo añadido del primer tiempo. La prórroga y la tanda de penales nunca se usan.
-- **No usar** las estadísticas de `content.stats` (D1) ni de `match_team_stats.csv` (D2): son totales del partido completo y filtrarían el resultado.
+- **No se usan** las estadísticas de `content.stats` (D1) ni de `match_team_stats.csv` (D2): son totales del partido completo y filtrarían el resultado.
 
-## 6. Verificaciones hechas (para el informe)
+## 7. Verificaciones de los datos
 
 | Verificación | Resultado |
 | --- | --- |
@@ -83,4 +118,3 @@ Se ejecuta desde la raíz del repositorio y lee `data/processed/instances.csv`. 
 | Fechas | Difieren en ±1 día en 42 de 104 partidos, en ambas direcciones; se emparejaron por selecciones con tolerancia de un día (correspondencia 1 a 1) |
 | Local invertido entre datasets | 0 partidos |
 | Distribución de la etiqueta | 46 victorias de A, 29 empates, 29 victorias de B |
-
