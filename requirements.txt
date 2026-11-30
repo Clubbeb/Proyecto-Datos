@@ -1,5 +1,5 @@
 pandas
 numpy
-scikit-learn
 matplotlib
 jupyter
+scikit-learn==1.9.1

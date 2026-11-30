@@ -11,6 +11,10 @@ mismo partido nunca quedan repartidos entre train y test), repetida con varias
 semillas. Las métricas se calculan sobre las predicciones fuera de muestra y se
 reportan por checkpoint. Los intervalos de confianza son bootstrap por partido.
 
+Además de las tablas, guarda results/predicciones.csv con la probabilidad fuera
+de muestra de cada instancia; la usan 06_comparacion_pareada.py y
+07_empates_calibracion.py.
+
 Uso (desde la raíz del repo):
     python scripts/04_modelos.py
     python scripts/04_modelos.py --datos data/processed/instances.csv --repeticiones 5
@@ -32,25 +36,20 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
+from comun import (CHECKPOINTS, CLASES, COLS_PROB, CONJUNTOS, metricas_por_t,
+                   remuestreos_por_partido, suavizar)
+
 warnings.filterwarnings("ignore")
-
-CLASES = [0, 1, 2]                 # 0 = gana A, 1 = empate, 2 = gana B
-CHECKPOINTS = [15, 30, 45, 60, 75]
-
-BASE = ["goal_diff", "gd_x_t", "t"]
-JUEGO = ["xg_diff", "tiros_diff", "al_arco_diff"]
-CONTEXTO = ["elo_diff", "rank_diff", "value_diff", "host_diff", "rest_diff", "is_knockout"]
-CONJUNTOS = {
-    "base": BASE,
-    "+juego": BASE + JUEGO,
-    "+contexto": BASE + JUEGO + CONTEXTO,
-}
 
 
 def modelos():
     """Modelo + grilla de hiperparámetros (se elige con CV interna agrupada)."""
     lr = Pipeline([("sc", StandardScaler()),
                    ("m", LogisticRegression(max_iter=2000))])
+    # probability=True: Platt + acoplamiento por pares de clases (libsvm). Está
+    # obsoleto desde scikit-learn 1.9, por eso requirements.txt fija la versión.
+    # Se probó CalibratedClassifierCV(method="sigmoid"), que calibra cada clase
+    # contra el resto, y empeoró el log-loss (0,771 -> 0,797 con +contexto).
     svm = Pipeline([("sc", StandardScaler()),
                     ("m", SVC(kernel="rbf", probability=True, random_state=0))])
     knn = Pipeline([("sc", StandardScaler()),
@@ -60,11 +59,6 @@ def modelos():
         "SVM": (svm, {"m__C": [0.1, 1, 10], "m__gamma": ["scale", 0.01, 0.1]}),
         "KNN": (knn, {"m__n_neighbors": [5, 15, 31, 51]}),
     }
-
-
-def suavizar(P, a=0.02):
-    """Suavizado mínimo para evitar log-loss infinito (sobre todo en KNN)."""
-    return (1 - a) * P + a / len(CLASES)
 
 
 def completar(P, clases):
@@ -88,22 +82,6 @@ def evaluar(df, columnas, modelo, grilla, semilla, k=5):
         P[te] = completar(gs.predict_proba(X[te]), gs.classes_)
     return suavizar(P)
 
-def rps(y, P):
-    """Ranked Probability Score (Constantinou & Fenton, 2012); menor es mejor."""
-    Y = np.eye(len(CLASES))[y]
-    return np.mean(np.sum((np.cumsum(P, 1) - np.cumsum(Y, 1))[:, :-1] ** 2, 1) / (len(CLASES) - 1))
-
-def metricas_por_t(df, P):
-    filas = []
-    for t in CHECKPOINTS:
-        m = (df["t"] == t).values
-        y, p = df.loc[m, "y"].values, P[m]
-        filas.append({"t": t,
-                      "accuracy": accuracy_score(y, p.argmax(1)),
-                      "log_loss": log_loss(y, p, labels=CLASES),
-                      "rps": rps(y, p)})
-    return pd.DataFrame(filas)
-
 
 def baseline_prior(df, semilla, k=5):
     """Referencia trivial: predecir siempre las frecuencias de clase del train."""
@@ -117,13 +95,8 @@ def baseline_prior(df, semilla, k=5):
 
 def bootstrap_ic(df, P, n=500, seed=0):
     """IC 95% por bootstrap sobre partidos (no sobre filas)."""
-    rng = np.random.default_rng(seed)
-    ids = df["fotmob_id"].unique()
-    idx_por_partido = df.groupby("fotmob_id").indices
     res = {t: {"accuracy": [], "log_loss": []} for t in CHECKPOINTS}
-    for _ in range(n):
-        muestra = rng.choice(ids, size=len(ids), replace=True)
-        filas = np.concatenate([idx_por_partido[i] for i in muestra])
+    for filas in remuestreos_por_partido(df["fotmob_id"].values, n=n, semilla=seed):
         sub, Ps = df.iloc[filas].reset_index(drop=True), P[filas]
         for t in CHECKPOINTS:
             m = (sub["t"] == t).values
@@ -137,6 +110,14 @@ def bootstrap_ic(df, P, n=500, seed=0):
                     "ll_lo": np.percentile(res[t]["log_loss"], 2.5),
                     "ll_hi": np.percentile(res[t]["log_loss"], 97.5)})
     return pd.DataFrame(out)
+
+
+def tabla_predicciones(df, P, modelo, variables):
+    """Probabilidades fuera de muestra de cada instancia, en formato largo."""
+    out = df[["fotmob_id", "t", "y"]].copy()
+    out[COLS_PROB] = P
+    out["modelo"], out["variables"] = modelo, variables
+    return out
 
 
 def main():
@@ -155,13 +136,14 @@ def main():
     print("Distribución de y (por partido):",
           df.drop_duplicates("fotmob_id")["y"].value_counts().sort_index().to_dict())
 
-    resultados = []
+    resultados, predicciones = [], []
 
     # Referencia: frecuencias de clase
     Pr = np.mean([baseline_prior(df, s) for s in range(a.repeticiones)], axis=0)
     r = metricas_por_t(df, Pr)
     r["modelo"], r["variables"] = "Prior (frecuencias)", "-"
     resultados.append(r)
+    predicciones.append(tabla_predicciones(df, Pr, "Prior (frecuencias)", "-"))
 
     ic_filas = []
     for nombre_conj, cols in CONJUNTOS.items():
@@ -172,6 +154,7 @@ def main():
             r = metricas_por_t(df, P)
             r["modelo"], r["variables"] = nombre_mod, nombre_conj
             resultados.append(r)
+            predicciones.append(tabla_predicciones(df, P, nombre_mod, nombre_conj))
             ic = bootstrap_ic(df, P)
             ic["modelo"], ic["variables"] = nombre_mod, nombre_conj
             ic_filas.append(ic)
@@ -182,6 +165,7 @@ def main():
     ic = pd.concat(ic_filas, ignore_index=True)
     res = res.merge(ic, on=["t", "modelo", "variables"], how="left")
     res.to_csv(salida / "resultados.csv", index=False)
+    pd.concat(predicciones, ignore_index=True).to_csv(salida / "predicciones.csv", index=False)
 
     # Tablas resumen
     for met in ["accuracy", "log_loss", "rps"]:
@@ -203,7 +187,7 @@ def main():
 
     # Gráficos
     fig, ejes = plt.subplots(1, 2, figsize=(11, 4))
-    for ax, met, titulo in zip(ejes, ["log_loss", "accuracy", "rps"], ["Log-loss (menor es mejor)", "Accuracy", "RPS"]):
+    for ax, met, titulo in zip(ejes, ["log_loss", "accuracy"], ["Log-loss (menor es mejor)", "Accuracy"]):
         for (mod, var), g in res[res.variables != "-"].groupby(["modelo", "variables"]):
             if var == "+contexto" or var == "base":
                 ax.plot(g["t"], g[met], marker="o", ls="-" if var == "+contexto" else "--",
