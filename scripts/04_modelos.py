@@ -1,6 +1,7 @@
 """
 Lee data/processed/instances.csv (520 filas = 104 partidos x 5 checkpoints)
-y evalúa Regresión Logística, SVM (RBF) y KNN con tres conjuntos de variables:
+y evalúa Regresión Logística, SVM (RBF) y KNN, más una Regresión Logística
+ordinal como extensión, con tres conjuntos de variables:
 
     base      : solo marcador parcial (+ minuto)
     +juego    : base + xG, tiros y tiros al arco (diferencias A - B)
@@ -38,6 +39,7 @@ from sklearn.svm import SVC
 
 from comun import (CHECKPOINTS, CLASES, COLS_PROB, CONJUNTOS, metricas_por_t,
                    remuestreos_por_partido, suavizar)
+from ordinal import RegresionLogisticaOrdinal
 
 warnings.filterwarnings("ignore")
 
@@ -54,10 +56,14 @@ def modelos():
                     ("m", SVC(kernel="rbf", probability=True, random_state=0))])
     knn = Pipeline([("sc", StandardScaler()),
                     ("m", KNeighborsClassifier(weights="distance"))])
+    # extensión: aprovecha el orden gana A < empate < gana B (ver scripts/ordinal.py)
+    ordinal = Pipeline([("sc", StandardScaler()),
+                        ("m", RegresionLogisticaOrdinal())])
     return {
         "RegLog": (lr, {"m__C": [0.01, 0.1, 1, 10]}),
         "SVM": (svm, {"m__C": [0.1, 1, 10], "m__gamma": ["scale", 0.01, 0.1]}),
         "KNN": (knn, {"m__n_neighbors": [5, 15, 31, 51]}),
+        "Ordinal": (ordinal, {"m__C": [0.01, 0.1, 1, 10]}),
     }
 
 

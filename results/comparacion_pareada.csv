@@ -131,3 +131,15 @@ KNN,+contexto vs. base,rps,todos,-0.0319,-0.0569,-0.0058,0.0060
 +contexto,KNN vs. RegLog,rps,60,-0.0005,-0.0154,0.0121,0.4490
 +contexto,KNN vs. RegLog,rps,75,0.0016,-0.0110,0.0135,0.5830
 +contexto,KNN vs. RegLog,rps,todos,0.0043,-0.0068,0.0141,0.7740
++contexto,Ordinal vs. RegLog,log_loss,15,0.0493,-0.0369,0.1221,0.8630
++contexto,Ordinal vs. RegLog,log_loss,30,0.0605,-0.0156,0.1303,0.9410
++contexto,Ordinal vs. RegLog,log_loss,45,0.0381,-0.0360,0.1081,0.8120
++contexto,Ordinal vs. RegLog,log_loss,60,0.0396,-0.0273,0.1039,0.8530
++contexto,Ordinal vs. RegLog,log_loss,75,0.0262,-0.0371,0.0935,0.7730
++contexto,Ordinal vs. RegLog,log_loss,todos,0.0428,-0.0237,0.1052,0.8800
++contexto,Ordinal vs. RegLog,rps,15,0.0127,-0.0002,0.0247,0.9720
++contexto,Ordinal vs. RegLog,rps,30,0.0134,0.0011,0.0246,0.9800
++contexto,Ordinal vs. RegLog,rps,45,0.0090,-0.0034,0.0204,0.9210
++contexto,Ordinal vs. RegLog,rps,60,0.0069,-0.0037,0.0168,0.8760
++contexto,Ordinal vs. RegLog,rps,75,0.0049,-0.0049,0.0151,0.8130
++contexto,Ordinal vs. RegLog,rps,todos,0.0094,-0.0013,0.0192,0.9570

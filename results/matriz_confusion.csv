@@ -1,0 +1,19 @@
+t,real,gana A,empate,gana B
+15,gana A,35,8,3
+15,empate,18,3,8
+15,gana B,3,2,24
+30,gana A,33,11,2
+30,empate,14,8,7
+30,gana B,3,2,24
+45,gana A,37,7,2
+45,empate,13,9,7
+45,gana B,4,2,23
+60,gana A,35,9,2
+60,empate,12,9,8
+60,gana B,2,2,25
+75,gana A,38,7,1
+75,empate,13,10,6
+75,gana B,2,4,23
+todos,gana A,178,42,10
+todos,empate,70,39,36
+todos,gana B,14,12,119

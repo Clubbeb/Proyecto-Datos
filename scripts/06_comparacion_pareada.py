@@ -38,7 +38,8 @@ COMPARACIONES = [
     ("+contexto vs. base", "base", "+contexto"),
 ]
 MODELOS = ["RegLog", "SVM", "KNN"]
-ENTRE_MODELOS = [("SVM vs. RegLog", "RegLog", "SVM"), ("KNN vs. RegLog", "RegLog", "KNN")]
+ENTRE_MODELOS = [("SVM vs. RegLog", "RegLog", "SVM"), ("KNN vs. RegLog", "RegLog", "KNN"),
+                 ("Ordinal vs. RegLog", "RegLog", "Ordinal")]
 
 
 def errores(pred, modelo, variables):
