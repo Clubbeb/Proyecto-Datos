@@ -1,0 +1,35 @@
+\babel@toc {spanish}{}\relax 
+\contentsline {section}{\numberline {1}Introducción}{3}{section.1}%
+\contentsline {subsection}{\numberline {1.1}Contexto y motivación}{3}{subsection.1.1}%
+\contentsline {subsection}{\numberline {1.2}Descripción del problema}{3}{subsection.1.2}%
+\contentsline {subsection}{\numberline {1.3}Objetivos}{3}{subsection.1.3}%
+\contentsline {subsection}{\numberline {1.4}Descripción de los datos}{3}{subsection.1.4}%
+\contentsline {subsection}{\numberline {1.5}Análisis exploratorio}{4}{subsection.1.5}%
+\contentsline {section}{\numberline {2}Trabajo relacionado}{5}{section.2}%
+\contentsline {section}{\numberline {3}Solución propuesta}{5}{section.3}%
+\contentsline {subsection}{\numberline {3.1}Construcción de instancias}{5}{subsection.3.1}%
+\contentsline {subsection}{\numberline {3.2}Variables}{5}{subsection.3.2}%
+\contentsline {subsection}{\numberline {3.3}Modelos}{5}{subsection.3.3}%
+\contentsline {subsection}{\numberline {3.4}Selección de hiperparámetros}{6}{subsection.3.4}%
+\contentsline {section}{\numberline {4}Implementación}{6}{section.4}%
+\contentsline {subsection}{\numberline {4.1}Arquitectura y módulos}{6}{subsection.4.1}%
+\contentsline {subsection}{\numberline {4.2}Decisiones de diseño}{6}{subsection.4.2}%
+\contentsline {section}{\numberline {5}Metodología experimental}{7}{section.5}%
+\contentsline {subsection}{\numberline {5.1}Validación}{7}{subsection.5.1}%
+\contentsline {subsection}{\numberline {5.2}Métricas}{7}{subsection.5.2}%
+\contentsline {subsection}{\numberline {5.3}Inferencia}{7}{subsection.5.3}%
+\contentsline {section}{\numberline {6}Resultados}{7}{section.6}%
+\contentsline {subsection}{\numberline {6.1}Desempeño promedio}{7}{subsection.6.1}%
+\contentsline {subsection}{\numberline {6.2}Evolución por minuto}{8}{subsection.6.2}%
+\contentsline {subsection}{\numberline {6.3}Comparaciones pareadas}{8}{subsection.6.3}%
+\contentsline {subsection}{\numberline {6.4}Empates y calibración}{9}{subsection.6.4}%
+\contentsline {section}{\numberline {7}Análisis crítico}{10}{section.7}%
+\contentsline {paragraph}{El contexto previo domina.}{10}{section*.13}%
+\contentsline {paragraph}{xG y tiros.}{10}{section*.14}%
+\contentsline {paragraph}{Modelos.}{11}{section*.15}%
+\contentsline {paragraph}{Modelo ordinal.}{11}{section*.16}%
+\contentsline {paragraph}{Empates.}{11}{section*.17}%
+\contentsline {paragraph}{Limitaciones.}{11}{section*.18}%
+\contentsline {section}{\numberline {8}Conclusiones y trabajo futuro}{11}{section.8}%
+\contentsline {subsection}{\numberline {8.1}Conclusiones}{11}{subsection.8.1}%
+\contentsline {subsection}{\numberline {8.2}Trabajo futuro}{11}{subsection.8.2}%
