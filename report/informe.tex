@@ -1,0 +1,519 @@
+\documentclass[11pt,a4paper]{article}
+
+% ---------------------------------------------------------------- idioma
+% Con babel-spanish (Overleaf, TeX Live completo) se usa español.
+% Si no está instalado, se traducen a mano los nombres de los elementos.
+\IfFileExists{spanish.ldf}{%
+  \usepackage[spanish,es-tabla,es-noshorthands,es-nodecimaldot]{babel}%
+}{%
+  \usepackage[english]{babel}%
+  \addto\captionsenglish{%
+    \renewcommand{\figurename}{Figura}%
+    \renewcommand{\tablename}{Tabla}%
+    \renewcommand{\abstractname}{Resumen}%
+    \renewcommand{\refname}{Referencias}%
+    \renewcommand{\contentsname}{Índice}}%
+}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=2.5cm]{geometry}
+
+% ---------------------------------------------------------------- paquetes
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{float}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figuras/}{./}}
+\floatname{algorithm}{Algoritmo}
+\algrenewcommand\algorithmicrequire{\textbf{Entrada:}}
+\algrenewcommand\algorithmicensure{\textbf{Salida:}}
+\algrenewcommand\algorithmicfor{\textbf{para}}
+\algrenewcommand\algorithmicdo{\textbf{hacer}}
+\algrenewcommand\algorithmicend{\textbf{fin}}
+\algrenewcommand\algorithmicreturn{\textbf{devolver}}
+
+\newcommand{\archivo}[1]{\texttt{#1}}
+\newcommand{\conj}[1]{\textsf{#1}}
+\setlist{itemsep=2pt,topsep=4pt}
+\renewcommand{\arraystretch}{1.12}
+
+% ======================================================================
+\title{\textbf{Predicción del resultado final de partidos\\del Mundial 2026 a partir del estado in-game}\\[4pt]
+\large INF-396 Ciencia de Datos --- Informe final}
+\author{Catalina Yañez \\ \small Ingeniería Civil Informática \and María-Belén Segura \\ \small Ingeniería Civil Informática}
+\date{Profesor: Alejandro Veloz \\ Diciembre de 2026}
+
+\begin{document}
+\maketitle
+
+% ======================================================================
+\begin{abstract}
+Estimamos la probabilidad de que un partido del Mundial 2026 termine, a los 90 minutos, en victoria de uno u otro equipo o en empate, a partir de su estado en los minutos 15, 30, 45, 60 y 75. Unimos dos fuentes públicas: los tiros minuto a minuto de FotMob, con su xG, y el contexto previo de cada selección (Elo, ranking FIFA, valor del plantel). Con ellas construimos un conjunto verificado de 520 instancias (104 partidos $\times$ 5 checkpoints). Comparamos Regresión Logística, SVM y KNN con tres conjuntos de variables acumulativos, y como extensión una Regresión Logística ordinal. Para no filtrar información entre los checkpoints de un mismo partido, usamos validación cruzada anidada y agrupada por partido, e intervalos de confianza por bootstrap de partidos. Con todas las variables, la Regresión Logística obtiene un log-loss de 0,759 y un RPS de 0,131, frente a 1,074 y 0,224 de un modelo que solo predice las frecuencias de clase. Una comparación pareada muestra que el contexto previo mejora el log-loss con evidencia estadística en los minutos 15 y 30 para los tres modelos. En cambio, la mejora del xG y los tiros es pequeña y no es significativa con 104 partidos. Los modelos subestiman los empates: un partido empatado en el minuto 75 termina empatado el 52\,\% de las veces, pero los modelos le asignan entre 0,35 y 0,40. Mostramos que el modelo ordinal no puede corregir esto por construcción.
+\end{abstract}
+
+{\small\tableofcontents}
+
+% ======================================================================
+\section{Introducción}
+
+Un modelo de \emph{probabilidad de victoria in-game} estima, en cada momento de un partido, la probabilidad de cada resultado final a partir del estado del juego. En béisbol, básquetbol y fútbol americano son herramientas habituales para transmisiones, apuestas en vivo y análisis de decisiones tácticas. En fútbol su adopción es más reciente y tiene dificultades propias~\citep{robberechts2021}: hay pocos goles, el tiempo añadido es incierto y el empate es un resultado frecuente que los clasificadores binarios no contemplan.
+
+Este proyecto aborda el problema para el Mundial 2026. Dado el estado acumulado de un partido en el minuto $t \in \{15, 30, 45, 60, 75\}$ (marcador parcial, xG, tiros y tiros al arco), y el contexto previo de las selecciones, buscamos estimar las probabilidades de los tres resultados al final del tiempo reglamentario. El Mundial es un escenario exigente. Hay solo 104 partidos, se juega en sede neutral salvo para los anfitriones y las diferencias de nivel entre selecciones son mucho mayores que en una liga.
+
+Los objetivos del trabajo, actualizados en la entrega parcial y mantenidos aquí, son:
+\begin{enumerate}[label=\textbf{O\arabic*.}]
+  \item Entrenar y comparar Regresión Logística multinomial, SVM y KNN para predecir el resultado a los 90', evaluados por separado en cada checkpoint.
+  \item Cuantificar la mejora de agregar (a) estadísticas in-game (xG, tiros y tiros al arco) y (b) contexto previo al partido, frente a un modelo base que usa solo el marcador y el minuto.
+  \item Analizar la evolución del desempeño a lo largo del partido con accuracy, log-loss y RPS, e identificar desde qué minuto se estabiliza.
+  \item Comparar los resultados con \citet{robberechts2021} y \citet{bunker2024}, considerando las diferencias de metodología y de tamaño de los datos.
+\end{enumerate}
+
+Además de cumplir estos objetivos, el trabajo aporta tres análisis propios:
+\begin{itemize}
+  \item una \textbf{comparación pareada} de conjuntos de variables y de modelos, que reduce el ruido de una muestra pequeña y permite responder el objetivo O2 con evidencia estadística;
+  \item un \textbf{análisis de los empates y de la calibración}, que identifica una debilidad sistemática de los modelos al final del partido;
+  \item una \textbf{Regresión Logística ordinal} implementada desde cero, con una explicación de por qué no corrige esa debilidad.
+\end{itemize}
+
+% ======================================================================
+\section{Trabajo relacionado}
+
+\citet{robberechts2021} proponen un modelo bayesiano de probabilidad de victoria in-game para fútbol. Modelan los goles que cada equipo marcará en el resto del partido como procesos de Poisson, cuyas intensidades dependen del estado del juego con pesos que varían en el tiempo. Con ocho temporadas de las cinco grandes ligas europeas (12.758 partidos de entrenamiento y 1.826 de prueba) reportan un RPS promedio de 0,157 con variables base (minuto y diferencia de goles), 0,145 al agregar la fuerza previa de los equipos (Elo) y 0,134 al agregar variables contextuales del juego. Observan que la fuerza previa es lo que más aporta al inicio del partido, que al final manda el marcador, y que los clasificadores estándar (regresión logística y random forest) no logran predecir probabilidades altas de empate en los minutos finales. También comparan una regresión logística única con una por intervalo de tiempo.
+
+\citet{bunker2024} revisan el aprendizaje automático para predecir resultados de fútbol antes del partido: modelos, variables, métricas y protocolos de validación. Resumen el \emph{2017 Soccer Prediction Challenge}, donde los mejores modelos previos al partido obtienen un RPS entre 0,19 y 0,21 y una accuracy entre 0,49 y 0,56. Entre ellos están KNN sobre ratings de equipos~\citep{berrar2019}, con accuracy 0,505 y RPS 0,215; árboles con gradient boosting~\citep{hubacek2019}; y un logit ordenado basado en Elo~\citep{robberechts2019}, con RPS 0,204. Recomiendan el RPS como métrica principal porque respeta el orden de los resultados~\citep{constantinou2012}.
+
+Otros trabajos relevantes son el modelo de goles de \citet{dixon1997}, la regresión ordinal de \citet{mccullagh1980}, la calibración de probabilidades de SVM~\citep{platt1999,wu2004} y de clasificadores en general~\citep{niculescu2005,kull2019}.
+
+% ======================================================================
+\section{Datos}
+\label{sec:datos}
+
+\subsection{Fuentes}
+Usamos dos datasets públicos de Kaggle con los 104 partidos del Mundial 2026:
+\begin{itemize}
+  \item \textbf{D1}~\citep{datasetd1}: un archivo JSON por partido, obtenido de la API de FotMob. De la sección \archivo{shotmap} se extraen 2.630 tiros con su minuto, periodo, equipo, xG, si fue al arco y si fue autogol.
+  \item \textbf{D2}~\citep{datasetd2}: tablas CSV relacionales. Se usan \archivo{matches.csv} (marcador oficial, para verificar), \archivo{matches\_detailed.csv} (para emparejar) y \archivo{match\_prediction\_features.csv} (Elo, ranking FIFA, valor del plantel, anfitrión, días de descanso y fase).
+\end{itemize}
+Descartamos a propósito las estadísticas agregadas de ambos datasets (\archivo{content.stats} de D1 y \archivo{match\_team\_stats.csv} de D2). Son totales del partido completo, así que usarlas filtraría el resultado. Por la misma razón no se usan la posesión, que FotMob no entrega minuto a minuto, ni las tarjetas, que en D2 solo están registradas en 17 de los 104 partidos.
+
+\subsection{Integración y verificación}
+Cada dataset usa su propio identificador de partido, por lo que la integración requirió resolver varios problemas. Cada uno se verificó contra el marcador oficial (Tabla~\ref{tab:verificacion}).
+
+\begin{table}[H]
+\centering
+\caption{Problemas encontrados al integrar D1 y D2, y cómo se resolvieron.}
+\label{tab:verificacion}
+\small
+\begin{tabular}{@{}p{3.4cm}p{11.4cm}@{}}
+\toprule
+Problema & Resolución y verificación \\
+\midrule
+Nombres de selecciones & 6 escritos distinto (p.\,ej. \emph{Ivory Coast} / \emph{Côte d'Ivoire}); se unificaron con un diccionario. \\
+Fechas & Difieren en $\pm 1$ día en 42 de 104 partidos, en ambas direcciones. Se emparejó por el par de selecciones con tolerancia de un día; la correspondencia es 1 a 1 y ningún partido tiene el local invertido. \\
+Tiros sin xG & 14, que son exactamente los autogoles; se excluyen de los tiros y del xG. \\
+Autogoles & Ambos datasets los registran con el equipo que lo comete. Sumándolos al rival, el marcador reconstruido coincide con el oficial en 104 de 104 partidos (90 sin reasignarlos). \\
+Goles & 308 sin contar la tanda de penales, igual en ambas fuentes. \\
+Periodos & El tiempo añadido viene dentro del 1.\textsuperscript{er} y 2.\textsuperscript{o} tiempo; la prórroga y la tanda se excluyen. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Etiqueta y convenciones}
+Como el Mundial se juega en sede neutral, hablamos de \emph{equipo A} (el listado como local en el fixture) y \emph{equipo B}, en lugar de local y visitante. La localía real se representa con la variable \emph{anfitrión}. La etiqueta es el resultado al término del tiempo reglamentario, incluido el añadido: $y \in \{0{:}\ \text{gana A},\ 1{:}\ \text{empate},\ 2{:}\ \text{gana B}\}$. Los 8 partidos eliminatorios que se definieron en prórroga o penales cuentan como empate. Así las tres clases tienen el mismo significado en todos los partidos. Hay 46 victorias de A (44\,\%), 29 empates (28\,\%) y 29 victorias de B (28\,\%). El equipo A es el favorito por Elo en el 60\,\% de los partidos, lo que explica el desbalance.
+
+\subsection{Análisis exploratorio}
+La Figura~\ref{fig:exploracion} resume el dataset. El panel (b) muestra que el marcador parcial pesa cada vez más: el equipo que va ganando termina ganando el 69\,\% de las veces si la ventaja existe en el minuto 15, y el 86\,\% si existe en el 75. Un partido empatado en el minuto 75 termina empatado el 52\,\% de las veces. El panel (c) muestra que al minuto 15 hay muy poca información in-game: cada equipo lleva en promedio 1,6 tiros y 0,18 de xG. El panel (d) muestra que la diferencia de Elo separa bien las victorias de A y de B, y que los empates quedan en el medio con mucha dispersión. La desviación estándar de la diferencia de Elo es de 237 puntos.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{fig_exploracion.png}
+\caption{Análisis exploratorio. (a) Resultado a los 90' por fase. (b) Proporción de partidos en que el equipo que va ganando en el checkpoint gana, y en que un partido empatado termina empatado ($n$ = partidos en cada situación). (c) Tiros, tiros al arco y xG acumulados por equipo. (d) Diferencia de Elo según el resultado final.}
+\label{fig:exploracion}
+\end{figure}
+
+% ======================================================================
+\section{Solución propuesta}
+\label{sec:solucion}
+
+\subsection{Formulación}
+Cada instancia es un par (partido $i$, minuto $t$) con un vector de variables $\mathbf{x}_{i,t}$ y la etiqueta $y_i$ del partido. El objetivo es estimar $\hat{\mathbf{p}}_{i,t} = (\hat P(\text{gana A}), \hat P(\text{empate}), \hat P(\text{gana B}))$. Son 520 instancias en total. Las cinco instancias de un mismo partido comparten la etiqueta y están fuertemente correlacionadas, y eso determina todo el diseño de la validación (Sección~\ref{sec:metodologia}).
+
+La Figura~\ref{fig:pipeline} muestra el flujo completo. Tiene cuatro etapas: reconstruir el estado del partido en cada checkpoint, unirlo con el contexto previo, entrenar los clasificadores con validación agrupada por partido y analizar las predicciones fuera de muestra.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  caja/.style={draw, align=center, minimum height=10mm, text width=2.6cm, inner sep=2pt},
+  dato/.style={caja, rounded corners=2pt, fill=gray!12},
+  paso/.style={caja, thick, fill=blue!8},
+  sal/.style={caja, rounded corners=2pt, fill=orange!14},
+  flecha/.style={-{Stealth[length=2mm]}, thick}]
+  \def\dx{3.25}
+  % fila 1: preparación de datos
+  \node[dato] (d1) at (0, 0.7) {D1: FotMob\\tiros y xG};
+  \node[dato] (d2) at (0,-0.7) {D2: Kaggle\\contexto, marcador};
+  \node[paso] (union) at (\dx,0) {\textbf{02} Emparejar\\D1 y D2};
+  \node[paso] (dataset) at (2*\dx,0) {\textbf{03} Estado en $t$\\y contexto};
+  \node[sal]  (inst) at (3*\dx,0) {{\scriptsize\texttt{instances.csv}}\\520 instancias};
+  \node[paso] (expl) at (4*\dx,0) {\textbf{08} Análisis\\exploratorio};
+  % fila 2: modelos y análisis
+  \node[paso] (mod) at (3*\dx,-2.6) {\textbf{04} Modelos\\CV agrupada};
+  \node[sal]  (tab) at (4*\dx,-2.6) {Métricas e IC\\(O1, O3)};
+  \node[sal]  (pred) at (2*\dx,-2.6) {{\scriptsize\texttt{predicciones.csv}}\\fuera de muestra};
+  \node[paso] (par) at (\dx,-1.95) {\textbf{06} Comparación\\pareada (O2)};
+  \node[paso] (emp) at (\dx,-3.25) {\textbf{07} Empates y\\calibración};
+  \draw[flecha] (d1.east) -- (union.north west);
+  \draw[flecha] (d2.east) -- (union.south west);
+  \draw[flecha] (union) -- (dataset);
+  \draw[flecha] (dataset) -- (inst);
+  \draw[flecha] (inst) -- (expl);
+  \draw[flecha] (inst) -- (mod);
+  \draw[flecha] (mod) -- (tab);
+  \draw[flecha] (mod) -- (pred);
+  \draw[flecha] (pred.west) -- (par.east);
+  \draw[flecha] (pred.west) -- (emp.east);
+\end{tikzpicture}
+\caption{Flujo de la solución. Los números en negrita corresponden a los scripts del repositorio (\archivo{scripts/02\_union\_partidos.py}, etc.); en naranjo, los archivos intermedios y resultados.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Variables}
+Las variables se organizan en tres conjuntos acumulativos, para medir el aporte de cada bloque (objetivo O2). Las variables de equipo se expresan como diferencia A $-$ B, de modo que el problema es simétrico y los modelos necesitan menos parámetros (Tabla~\ref{tab:variables}).
+
+\begin{table}[H]
+\centering
+\caption{Conjuntos de variables. Cada conjunto incluye las del anterior.}
+\label{tab:variables}
+\small
+\begin{tabular}{@{}lp{12.2cm}@{}}
+\toprule
+Conjunto & Variables que agrega \\
+\midrule
+\conj{base} & Minuto $t$; diferencia de goles $g$; término de interacción $g \cdot t/90$. \\
+\conj{+juego} & Diferencias de xG, de tiros y de tiros al arco acumulados hasta $t$. \\
+\conj{+contexto} & Diferencia de Elo (en centenas); $\log$ del cociente de ranking FIFA y de valor del plantel; anfitrión; diferencia de días de descanso; fase eliminatoria. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+El término $g \cdot t/90$ permite a un modelo lineal representar que una ventaja de un gol vale más en el minuto 75 que en el 15. El ranking y el valor del plantel abarcan varios órdenes de magnitud, por eso se usa el logaritmo de su cociente. Todas las variables se estandarizan dentro de cada fold, usando solo los datos de entrenamiento.
+
+\subsection{Modelos}
+Implementamos los tres modelos propuestos y una extensión. Todos entregan probabilidades:
+
+\paragraph{Regresión Logística multinomial (RegLog).} Modela $P(y=k\mid\mathbf{x}) \propto \exp(\mathbf{w}_k^\top\mathbf{x} + b_k)$ con un vector de pesos por clase y regularización L2; $C \in \{0{,}01;\ 0{,}1;\ 1;\ 10\}$.
+
+\paragraph{SVM con kernel RBF.} $C \in \{0{,}1;\ 1;\ 10\}$, $\gamma \in \{\text{scale};\ 0{,}01;\ 0{,}1\}$. Las probabilidades se obtienen con el método de \citet{platt1999} sobre cada par de clases, combinadas por acoplamiento por pares~\citep{wu2004} (\texttt{SVC(probability=True)} en scikit-learn).
+
+\paragraph{KNN ponderado por distancia.} $k \in \{5, 15, 31, 51\}$. La probabilidad de cada clase es la proporción ponderada de vecinos de esa clase.
+
+\paragraph{Regresión Logística ordinal (extensión).} El resultado tiene un orden natural: gana A $<$ empate $<$ gana B. El modelo de odds proporcionales~\citep{mccullagh1980} usa un único puntaje $s = \mathbf{x}^\top\boldsymbol\beta$ y dos umbrales $\theta_0 < \theta_1$:
+\begin{equation}
+P(y \le k \mid \mathbf{x}) = \sigma(\theta_k - s), \qquad
+P(\text{empate}\mid\mathbf{x}) = \sigma(\theta_1 - s) - \sigma(\theta_0 - s),
+\label{eq:ordinal}
+\end{equation}
+donde $\sigma$ es la función logística. Usa menos parámetros que la multinomial y el empate recibe más probabilidad cuando los equipos están parejos ($s$ entre los umbrales). Es la estructura del logit ordenado basado en Elo, que funciona bien antes del partido~\citep{robberechts2019}. scikit-learn no lo incluye, así que lo implementamos (Sección~\ref{sec:implementacion}).
+
+\paragraph{Suavizado.} Las probabilidades de todos los modelos se mezclan con un 2\,\% de la distribución uniforme, $\hat{\mathbf{p}} \leftarrow 0{,}98\,\hat{\mathbf{p}} + 0{,}02/3$. Esto evita un log-loss infinito cuando un modelo, sobre todo el KNN, asigna probabilidad 0 a la clase real.
+
+\paragraph{Referencia.} El modelo \emph{Prior} predice siempre las frecuencias de clase del conjunto de entrenamiento. Cualquier modelo útil debe superarlo.
+
+\subsection{Un modelo único para todos los checkpoints}
+Entrenar un modelo por checkpoint dejaría solo 104 instancias en cada uno, unas 83 por fold. En cambio, entrenamos un único modelo con las 520 instancias, con el minuto como variable, y después separamos sus predicciones fuera de muestra por checkpoint. Así cada modelo entrega una curva de desempeño a lo largo del partido (objetivo O3) y aprende cómo cambia el peso del marcador con el tiempo. \citet{robberechts2021} compararon ambas variantes (una regresión logística única y una por intervalo de tiempo) y obtuvieron un desempeño similar.
+
+% ======================================================================
+\section{Implementación}
+\label{sec:implementacion}
+
+El proyecto está en Python 3 con pandas, NumPy, scikit-learn~\citep{pedregosa2011} y matplotlib, en un repositorio de GitHub. Se organiza como una secuencia de scripts numerados, cada uno con una responsabilidad, más dos módulos compartidos (Tabla~\ref{tab:modulos}). El script \archivo{ejecutar\_todo.sh} reproduce el proyecto completo, desde los datos de Kaggle hasta las figuras de este informe, en unos 3 minutos.
+
+\begin{table}[H]
+\centering
+\caption{Módulos del repositorio (carpeta \archivo{scripts/}).}
+\label{tab:modulos}
+\small
+\begin{tabular}{@{}lp{10.6cm}@{}}
+\toprule
+Archivo & Responsabilidad \\
+\midrule
+\archivo{comun.py} & Definiciones compartidas: clases, checkpoints, conjuntos de variables, métricas por instancia (log-loss, RPS) y el remuestreo bootstrap por partido. \\
+\archivo{ordinal.py} & Regresión Logística ordinal compatible con la API de scikit-learn. \\
+\archivo{02\_union\_partidos.py} & Emparejamiento D1--D2 por selecciones y fecha. \\
+\archivo{03\_construir\_dataset.py} & Estado por checkpoint, etiqueta, verificación contra el marcador oficial y contexto previo. \\
+\archivo{04\_modelos.py} & Validación anidada agrupada, métricas por checkpoint, IC y predicciones fuera de muestra. \\
+\archivo{05\_figura\_informe.py} & Figura del log-loss con intervalos de confianza. \\
+\archivo{06\_comparacion\_pareada.py} & Diferencias pareadas entre conjuntos de variables y entre modelos. \\
+\archivo{07\_empates\_calibracion.py} & Empates, matriz de confusión, diagrama de fiabilidad y ECE. \\
+\archivo{08\_exploracion.py} & Análisis exploratorio. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Las decisiones de diseño más relevantes son:
+\begin{itemize}
+  \item \textbf{Sin fuga de información.} Solo se usan eventos ocurridos hasta $t$. Los folds se agrupan por partido, tanto en la validación externa como en la interna que elige los hiperparámetros. La estandarización se ajusta dentro de cada fold, como parte de un \texttt{Pipeline}.
+  \item \textbf{Las predicciones como interfaz.} \archivo{04\_modelos.py} guarda la probabilidad fuera de muestra de cada instancia y de cada modelo en \archivo{results/predicciones.csv}. Los análisis posteriores (06 y 07) leen ese archivo y no vuelven a entrenar, así que tardan segundos y usan exactamente las mismas predicciones.
+  \item \textbf{Definiciones en un solo lugar.} Los checkpoints, las variables y las métricas están solo en \archivo{comun.py}, para que todos los scripts calculen lo mismo.
+  \item \textbf{Reproducibilidad.} Las semillas son fijas y la versión de scikit-learn queda fijada en 1.9.1. Los scripts \archivo{02} y \archivo{03} son la versión final de los notebooks exploratorios de la entrega parcial, y verificamos que generan archivos idénticos byte a byte.
+  \item \textbf{Calibración del SVM.} \texttt{SVC(probability=True)} está obsoleto desde scikit-learn 1.9. Probamos reemplazarlo por \texttt{CalibratedClassifierCV} con el método sigmoide, que calibra cada clase contra el resto y luego normaliza, y el log-loss del SVM con \conj{+contexto} empeoró de 0,771 a 0,797. Por eso mantuvimos el acoplamiento por pares de libsvm~\citep{wu2004} y fijamos la versión.
+\end{itemize}
+
+\paragraph{Regresión ordinal.} Se implementó como un estimador de scikit-learn (métodos \texttt{fit} y \texttt{predict\_proba}), así que se usa en el mismo \texttt{Pipeline} y \texttt{GridSearchCV} que los otros modelos. Los parámetros se ajustan minimizando con L-BFGS la log-verosimilitud negativa más una penalización $\lVert\boldsymbol\beta\rVert^2/(2C)$, la misma convención que \texttt{LogisticRegression}. Para garantizar $\theta_0 < \theta_1$ sin restricciones se reparametriza $\theta_1 = \theta_0 + e^{\delta}$:
+\begin{verbatim}
+beta, theta0, delta = w[:-2], w[-2], w[-1]
+theta1 = theta0 + np.exp(delta)            # siempre theta0 < theta1
+F0, F1 = expit(theta0 - X @ beta), expit(theta1 - X @ beta)
+P = np.column_stack([F0, F1 - F0, 1 - F1]) # gana A, empate, gana B
+\end{verbatim}
+Para validarla, la ajustamos sobre 5.000 observaciones simuladas con $\boldsymbol\beta = (1{,}5;\ -0{,}7)$ y umbrales $(-0{,}5;\ 0{,}8)$. Recuperó $(1{,}51;\ -0{,}71)$ y $(-0{,}54;\ 0{,}71)$.
+
+% ======================================================================
+\section{Metodología experimental}
+\label{sec:metodologia}
+
+\subsection{Validación}
+El Algoritmo~\ref{alg:cv} resume el protocolo. La validación externa es de 5 folds, estratificada por resultado y agrupada por partido (\texttt{StratifiedGroupKFold}), de modo que las cinco instancias de un partido quedan siempre en el mismo fold. Dentro de cada fold de entrenamiento, los hiperparámetros se eligen por log-loss con una validación interna de 4 folds, también agrupada (\texttt{GroupKFold}). El proceso se repite con 3 semillas y se promedian las probabilidades fuera de muestra de cada instancia. Sin la agrupación, el modelo vería en el entrenamiento otros minutos del mismo partido que debe predecir, con su misma etiqueta, y el desempeño quedaría sobrestimado.
+
+\begin{algorithm}[H]
+\caption{Evaluación con validación anidada agrupada por partido}
+\label{alg:cv}
+\small
+\begin{algorithmic}[1]
+\Require instancias $(\mathbf{x}_{i,t}, y_i)$, partido $i$ de cada instancia, modelo $M$ y grilla $\mathcal{H}$
+\Ensure probabilidades fuera de muestra $\hat{\mathbf{p}}_{i,t}$ para las 520 instancias
+\For{cada semilla $r \in \{0,1,2\}$}
+  \For{cada fold $(E, P)$ de \texttt{StratifiedGroupKFold}(5, semilla $r$) agrupado por partido}
+    \State $h^\star \gets \arg\min_{h\in\mathcal{H}}$ log-loss de $M_h$ en \texttt{GroupKFold}(4) sobre $E$
+    \State ajustar estandarización $+$ $M_{h^\star}$ con todas las instancias de $E$
+    \State $\hat{\mathbf{p}}^{(r)}_{i,t} \gets M_{h^\star}(\mathbf{x}_{i,t})$ para cada instancia $(i,t) \in P$
+  \EndFor
+\EndFor
+\State $\hat{\mathbf{p}}_{i,t} \gets 0{,}98 \cdot \frac{1}{3}\sum_r \hat{\mathbf{p}}^{(r)}_{i,t} + 0{,}02/3$ \Comment{promedio de semillas y suavizado}
+\State \Return $\hat{\mathbf{p}}$; las métricas se calculan por separado para cada $t$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Métricas}
+Con $N$ instancias, $K = 3$ clases ordenadas, $\hat p_{n,k}$ la probabilidad predicha y $o_{n,k} \in \{0,1\}$ el indicador de la clase real:
+\begin{align}
+\text{Accuracy} &= \frac{1}{N}\sum_{n} \mathbb{1}\!\left[\arg\max_k \hat p_{n,k} = y_n\right], \\
+\text{Log-loss} &= -\frac{1}{N}\sum_{n} \log \hat p_{n,y_n}, \\
+\text{RPS} &= \frac{1}{N}\sum_{n} \frac{1}{K-1}\sum_{k=1}^{K-1}\Big(\sum_{j=1}^{k} (\hat p_{n,j} - o_{n,j})\Big)^2 .
+\end{align}
+La accuracy solo mira la clase más probable; el log-loss evalúa la calidad de las probabilidades. El RPS además respeta el orden gana A $<$ empate $<$ gana B: penaliza menos confundir una victoria con un empate que con una derrota~\citep{constantinou2012}. Es la métrica de \citet{robberechts2021} y del 2017 Soccer Prediction Challenge~\citep{bunker2024}. Como referencia, asignar $1/3$ a cada clase da un log-loss de $\ln 3 \approx 1{,}099$.
+
+Para la calibración usamos el \emph{classwise-ECE}~\citep{kull2019}. Para cada clase, las predicciones se agrupan en 10 intervalos de probabilidad y se promedia la diferencia absoluta entre la frecuencia observada y la probabilidad media, ponderada por el tamaño del intervalo. Luego se promedia sobre las clases.
+
+\subsection{Incertidumbre y comparación pareada}
+Con 104 partidos la incertidumbre es grande, así que todos los resultados se reportan con intervalos de confianza del 95\,\% obtenidos por bootstrap~\citep{efron1993}: se remuestrean partidos (no filas) con reemplazo, 500 veces para las métricas individuales y 1.000 para las diferencias.
+
+Comparar los intervalos de dos modelos por separado es conservador, porque ambos se evalúan sobre los mismos partidos: si un partido es difícil (una sorpresa), lo es para los dos. Por eso, para el objetivo O2, calculamos la diferencia de pérdida de cada instancia entre dos variantes, $d_{i,t} = \ell_B(i,t) - \ell_A(i,t)$, y hacemos el bootstrap por partido sobre esa diferencia. La dificultad común de cada partido se cancela y el intervalo es más angosto. Es la misma lógica de una prueba $t$ pareada. Decimos que una mejora es significativa cuando el intervalo de la diferencia queda entero bajo 0.
+
+% ======================================================================
+\section{Resultados}
+\label{sec:resultados}
+
+\subsection{Desempeño general (O1)}
+La Tabla~\ref{tab:resumen} resume el desempeño promedio de los cinco checkpoints. Con \conj{+contexto}, los cuatro modelos superan claramente al Prior en las tres métricas. La Regresión Logística obtiene el mejor log-loss (0,759) y RPS (0,131), y el SVM la mejor accuracy (66,0\,\%).
+
+\begin{table}[H]
+\centering
+\caption{Desempeño promedio de los cinco checkpoints (menor es mejor, salvo en accuracy). En negrita, el mejor valor de cada métrica.}
+\label{tab:resumen}
+\small
+\begin{tabular}{@{}llccc@{}}
+\toprule
+Modelo & Variables & Accuracy & Log-loss & RPS \\
+\midrule
+Prior (frecuencias) & --- & 44,2\,\% & 1,074 & 0,224 \\
+\midrule
+\multirow{3}{*}{Regresión Logística} & \conj{base} & 57,5\,\% & 0,882 & 0,166 \\
+ & \conj{+juego} & 61,0\,\% & 0,856 & 0,157 \\
+ & \conj{+contexto} & 64,6\,\% & \textbf{0,759} & \textbf{0,131} \\
+\midrule
+\multirow{3}{*}{SVM (RBF)} & \conj{base} & 58,8\,\% & 0,893 & 0,169 \\
+ & \conj{+juego} & 59,6\,\% & 0,857 & 0,157 \\
+ & \conj{+contexto} & \textbf{66,0\,\%} & 0,771 & 0,133 \\
+\midrule
+\multirow{3}{*}{KNN} & \conj{base} & 58,7\,\% & 0,906 & 0,168 \\
+ & \conj{+juego} & 56,5\,\% & 0,880 & 0,163 \\
+ & \conj{+contexto} & 64,2\,\% & 0,775 & 0,136 \\
+\midrule
+\multirow{3}{*}{Ordinal (extensión)} & \conj{base} & 55,8\,\% & 0,872 & 0,165 \\
+ & \conj{+juego} & 58,8\,\% & 0,847 & 0,155 \\
+ & \conj{+contexto} & 65,2\,\% & 0,802 & 0,141 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+En la comparación pareada entre modelos con \conj{+contexto}, las diferencias de log-loss respecto de la Regresión Logística son de $+0{,}012$ para el SVM (IC $[-0{,}039;\ +0{,}063]$), $+0{,}015$ para el KNN ($[-0{,}055;\ +0{,}091]$) y $+0{,}043$ para el ordinal ($[-0{,}024;\ +0{,}105]$). Ninguna es significativa. Con estos datos los modelos no se distinguen entre sí, y preferimos la Regresión Logística por ser la más simple e interpretable.
+
+\subsection{Evolución a lo largo del partido (O3)}
+La Figura~\ref{fig:logloss} muestra el log-loss de la Regresión Logística por checkpoint y la Tabla~\ref{tab:checkpoint} las tres métricas. El log-loss mejora durante todo el partido (de 0,831 a 0,702 con \conj{+contexto}), mientras la accuracy se estanca en torno al 66\,\% desde el minuto 45. Es decir, las probabilidades siguen afinándose aunque la clase más probable casi no cambie. Sin contexto, al minuto 15 ningún modelo se distingue del Prior: el intervalo del modelo \conj{base} (0,950 a 1,079) incluye el 1,074.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.78\textwidth]{fig_logloss_ic.png}
+\caption{Log-loss de la Regresión Logística por checkpoint con los tres conjuntos de variables. Las barras son intervalos de confianza del 95\,\% (bootstrap de partidos); la línea discontinua es el Prior.}
+\label{fig:logloss}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Regresión Logística por checkpoint. Entre corchetes, IC 95\,\% del log-loss.}
+\label{tab:checkpoint}
+\small
+\begin{tabular}{@{}llccccc@{}}
+\toprule
+Métrica & Variables & 15' & 30' & 45' & 60' & 75' \\
+\midrule
+\multirow{3}{*}{Accuracy} & \conj{base} & 49,0\,\% & 51,9\,\% & 56,7\,\% & 57,7\,\% & 72,1\,\% \\
+ & \conj{+juego} & 49,0\,\% & 53,8\,\% & 60,6\,\% & 71,2\,\% & 70,2\,\% \\
+ & \conj{+contexto} & 59,6\,\% & 62,5\,\% & 66,3\,\% & 66,3\,\% & 68,3\,\% \\
+\midrule
+\multirow{3}{*}{Log-loss} & \conj{base} & 1,015 & 0,960 & 0,877 & 0,840 & 0,718 \\
+ & \conj{+juego} & 0,996 & 0,928 & 0,834 & 0,793 & 0,732 \\
+ & \conj{+contexto} & 0,831 & 0,782 & 0,753 & 0,730 & 0,702 \\
+ & & {\scriptsize[0,73; 0,94]} & {\scriptsize[0,68; 0,89]} & {\scriptsize[0,64; 0,88]} & {\scriptsize[0,61; 0,87]} & {\scriptsize[0,57; 0,84]} \\
+\midrule
+\multirow{3}{*}{RPS} & \conj{base} & 0,204 & 0,188 & 0,164 & 0,155 & 0,121 \\
+ & \conj{+juego} & 0,198 & 0,178 & 0,150 & 0,138 & 0,123 \\
+ & \conj{+contexto} & 0,149 & 0,138 & 0,129 & 0,125 & 0,117 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Aporte de cada bloque de variables (O2)}
+Los intervalos individuales de la Figura~\ref{fig:logloss} miden entre 0,13 y 0,36 de log-loss, más que casi todas las diferencias entre conjuntos. La comparación pareada (Figura~\ref{fig:pareada}) permite separar señal de ruido:
+
+\begin{itemize}
+  \item \textbf{El contexto previo mejora con evidencia clara al inicio.} Al pasar de \conj{+juego} a \conj{+contexto}, el log-loss baja significativamente en los minutos 15 y 30 en los tres modelos. En la Regresión Logística la mejora es de $-0{,}165$ (IC $[-0{,}259;\ -0{,}064]$) en el 15' y de $-0{,}146$ ($[-0{,}235;\ -0{,}056]$) en el 30'. El aporte se reduce con el minuto, hasta $-0{,}030$ en el 75', cuando el marcador ya explica casi todo. En RPS la mejora es significativa hasta el minuto 45 en los tres modelos y en el promedio del partido ($-0{,}026$, IC $[-0{,}042;\ -0{,}009]$, Regresión Logística).
+  \item \textbf{El xG y los tiros aportan poco, y no de forma significativa.} La mejora de \conj{base} a \conj{+juego} es consistente entre el 15' y el 60' en la Regresión Logística y el SVM ($-0{,}02$ a $-0{,}06$), pero ningún intervalo excluye el 0, ni siquiera con la comparación pareada. Al minuto 15 casi no hay tiros (1,6 por equipo), y en el 75' agregar estas variables empeora levemente la Regresión Logística ($+0{,}014$) y el SVM ($+0{,}025$): al final manda el marcador y las variables extra agregan ruido.
+\end{itemize}
+
+La Tabla~\ref{tab:pareada} resume las diferencias pareadas promediadas sobre los cinco checkpoints. En el promedio del partido, el paso de \conj{+juego} a \conj{+contexto} es significativo en log-loss para la Regresión Logística y el KNN (en el SVM el intervalo toca el 0), y en RPS para los tres modelos.
+
+\begin{table}[H]
+\centering
+\caption{Diferencia pareada de log-loss promedio de los cinco checkpoints (negativo = mejora), con IC 95\,\% por bootstrap de partidos. Con $^\ast$, los intervalos que no incluyen el 0.}
+\label{tab:pareada}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Modelo & \conj{+juego} vs. \conj{base} & \conj{+contexto} vs. \conj{+juego} & \conj{+contexto} vs. \conj{base} \\
+\midrule
+Regresión Logística & $-0{,}025$ {\scriptsize$[-0{,}079;\ +0{,}034]$} & $-0{,}097$ {\scriptsize$[-0{,}171;\ -0{,}018]$}$^\ast$ & $-0{,}122$ {\scriptsize$[-0{,}221;\ -0{,}019]$}$^\ast$ \\
+SVM & $-0{,}036$ {\scriptsize$[-0{,}100;\ +0{,}035]$} & $-0{,}086$ {\scriptsize$[-0{,}167;\ +0{,}000]$} & $-0{,}121$ {\scriptsize$[-0{,}244;\ +0{,}006]$} \\
+KNN & $-0{,}026$ {\scriptsize$[-0{,}103;\ +0{,}050]$} & $-0{,}105$ {\scriptsize$[-0{,}179;\ -0{,}022]$}$^\ast$ & $-0{,}131$ {\scriptsize$[-0{,}253;\ +0{,}006]$} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_comparacion_pareada.png}
+\caption{Diferencia pareada de log-loss entre conjuntos de variables, por modelo y checkpoint (negativo = mejora). Las barras son IC 95\,\% por bootstrap de partidos sobre la diferencia.}
+\label{fig:pareada}
+\end{figure}
+
+\subsection{Empates}
+La Figura~\ref{fig:empates}(a) muestra la matriz de confusión de la Regresión Logística con \conj{+contexto} sobre las 520 instancias. El modelo acierta el 77\,\% de las victorias de A y el 82\,\% de las de B, pero solo el 27\,\% de los empates: de 145 instancias de empate, 70 las clasifica como victoria de A. Pone el empate como clase más probable en el 18\,\% de las instancias, cuando el 28\,\% son empates. El recall del empate mejora a lo largo del partido, de 0,10 en el minuto 15 a 0,34 en el 75, pero siempre queda lejos del de las victorias. Sin embargo, la probabilidad media que asigna al empate (0,276) coincide con la frecuencia real (0,279). El problema no es que el empate esté subestimado en promedio. Es que casi nunca es el resultado \emph{más} probable, un fenómeno conocido en la predicción de fútbol~\citep{bunker2024}.
+
+La Figura~\ref{fig:empates}(b) muestra dónde se concentra el error. En los partidos que van empatados en el checkpoint, la frecuencia con que terminan empatados sube de 33\,\% en el 15' a 52\,\% en el 75'. La Regresión Logística acompaña la tendencia, pero se queda corta: asigna 0,37 en el minuto 75. Los demás modelos se comportan igual (SVM 0,40; KNN 0,39).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_empates.png}
+\caption{(a) Matriz de confusión de la Regresión Logística con \conj{+contexto} (520 instancias; entre paréntesis, porcentaje de la fila). (b) Partidos empatados en el checkpoint: frecuencia real con que terminan empatados y probabilidad media de empate predicha.}
+\label{fig:empates}
+\end{figure}
+
+\paragraph{Por qué el modelo ordinal no lo corrige.} En el modelo ordinal la probabilidad de empate se queda casi plana durante el partido (0,37 en el 15' y 0,35 en el 75'). La razón está en la Ecuación~\eqref{eq:ordinal}: la probabilidad de empate es máxima cuando el puntaje $s$ cae justo entre los umbrales, y ese máximo, $2\sigma((\theta_1-\theta_0)/2) - 1$, depende solo de la distancia entre los umbrales, que es fija. Un partido empatado en el minuto 75 no puede recibir más probabilidad de empate que uno empatado en el 15. Las variables solo pueden mover el puntaje hacia uno de los dos equipos. La multinomial tiene un vector de pesos propio para el empate y por eso sí puede aumentarlo con el minuto. Esta rigidez explica que el ordinal, competitivo antes del partido~\citep{robberechts2019}, rinda peor que la multinomial con \conj{+contexto} en este problema in-game. La diferencia en RPS es significativa en el minuto 30 ($+0{,}013$, IC $[+0{,}001;\ +0{,}025]$).
+
+\subsection{Calibración}
+La Figura~\ref{fig:calibracion} muestra el diagrama de fiabilidad de los modelos con \conj{+contexto}. Las curvas siguen la diagonal y el classwise-ECE es de 0,064 para la Regresión Logística y el SVM, y de 0,071 a 0,072 para el KNN y el ordinal. El ECE debe leerse junto al log-loss. El Prior tiene un ECE casi nulo (0,001) porque siempre predice las frecuencias de clase, y un modelo así está calibrado aunque no discrimine nada. Además, con 520 predicciones repartidas en 10 intervalos, el ECE tiene un sesgo positivo por ruido que crece cuando las probabilidades se dispersan. Por eso los modelos con más variables tienen un ECE algo mayor (0,034 para \conj{base} y 0,064 para \conj{+contexto} en la Regresión Logística) pese a predecir mejor.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.52\textwidth]{fig_calibracion.png}
+\caption{Diagrama de fiabilidad de los modelos con \conj{+contexto}: las tres clases juntas, en 10 intervalos de probabilidad (solo intervalos con al menos 10 predicciones). Entre paréntesis, el classwise-ECE.}
+\label{fig:calibracion}
+\end{figure}
+
+% ======================================================================
+\section{Análisis crítico y comparación con la literatura (O4)}
+\label{sec:discusion}
+
+\begin{table}[H]
+\centering
+\caption{Resultados de referencia en la literatura y de este trabajo (RPS: menor es mejor).}
+\label{tab:literatura}
+\small
+\begin{tabular}{@{}p{3.6cm}p{3.9cm}p{2.5cm}p{4.4cm}@{}}
+\toprule
+Estudio & Datos & Tarea & RPS reportado \\
+\midrule
+\citet{robberechts2021} & 12.758 / 1.826 partidos, cinco ligas europeas & In-game, 100 intervalos & 0,157 base; 0,145 + fuerza (Elo); 0,134 + contexto del juego \\
+2017 Soccer Prediction Challenge~\citep{bunker2024} & Open International Soccer Database & Pre-partido & Mejores modelos entre 0,193 y 0,215; logit ordenado con Elo 0,204 \\
+Este trabajo (Regresión Logística) & 104 partidos, Mundial 2026 & In-game, 15'--75' & 0,166 \conj{base}; 0,157 \conj{+juego}; 0,131 \conj{+contexto}; 0,149 en el 15' con \conj{+contexto} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Coincidencias.} El patrón coincide con el de \citet{robberechts2021}: cada bloque de variables mejora el RPS, la fuerza previa domina el inicio del partido, al final manda el marcador, y los clasificadores estándar no logran asignar probabilidades altas de empate en los minutos finales.
+
+\paragraph{Por qué las cifras no son directamente comparables.} Su RPS promedia todo el partido, incluidos los minutos finales, donde el error tiende a cero; el nuestro cubre solo del 15' al 75'. Sus conjuntos de variables tampoco son los mismos: su contexto son eventos del juego (pases, duelos, tarjetas), mientras que nuestro \conj{+contexto} es información previa al partido. Además, nuestro RPS con contexto en el minuto 15 (0,149) es menor que el de los mejores modelos previos al partido (0,19 a 0,21). Hay dos explicaciones probables. Una es que al minuto 15 ya se conoce algo del partido. La otra es que en un Mundial las diferencias de nivel son mucho mayores que en una liga (la desviación estándar de la diferencia de Elo es de 237 puntos), lo que hace más predecibles muchos partidos.
+
+\paragraph{Limitaciones.}
+\begin{itemize}
+  \item \textbf{Tamaño de la muestra.} Con 104 partidos solo las diferencias grandes son detectables. Por eso las conclusiones sobre el xG y los tiros son de tendencia, y la diferencia entre modelos no se puede resolver. Además, las 520 instancias no son independientes: el bootstrap por partido lo considera, pero el tamaño efectivo de la muestra se acerca más a 104 que a 520.
+  \item \textbf{Hiperparámetros inestables.} Se eligen con una validación interna de unos 80 partidos, así que pueden cambiar entre folds y semillas. Promediar tres repeticiones lo atenúa, pero no lo elimina.
+  \item \textbf{Una sola edición del torneo.} Los modelos se validan con partidos del mismo Mundial. No sabemos cómo se comportarían en otro torneo, con otras selecciones y otro nivel de competencia.
+  \item \textbf{Estado del juego limitado.} Faltan la posesión, las tarjetas y las expulsiones, que estaban en la propuesta inicial pero no están disponibles minuto a minuto. Una expulsión cambia el partido y el modelo no la ve.
+  \item \textbf{Etiqueta a los 90'.} Contar como empate los partidos definidos en prórroga mantiene las clases homogéneas, pero en fase eliminatoria el resultado que importa es quién avanza.
+  \item \textbf{Checkpoints gruesos.} Cinco instantes por partido no capturan el efecto inmediato de un gol, que \citet{robberechts2021} modelan con 100 intervalos.
+\end{itemize}
+
+\paragraph{Cambios respecto de la entrega parcial.} Las cifras de los tres modelos originales son idénticas a las de la entrega parcial. Los cambios son agregados: la comparación pareada, que reemplaza la conclusión de que solo el aporte del contexto en el minuto 15 era distinguible; el análisis de empates y calibración; la Regresión Logística ordinal; el análisis exploratorio; y la conversión de los notebooks de preparación de datos a scripts reproducibles.
+
+% ======================================================================
+\section{Conclusiones y trabajo futuro}
+
+Construimos un dataset verificado de 520 instancias que une el estado in-game de los 104 partidos del Mundial 2026 con el contexto previo de cada selección, y lo usamos para estimar la probabilidad de cada resultado final desde el minuto 15 al 75. Las conclusiones principales son:
+\begin{enumerate}
+  \item Con contexto previo, Regresión Logística, SVM, KNN y el modelo ordinal superan con claridad a la predicción por frecuencias. Entre ellos las diferencias no son significativas, y la Regresión Logística es la opción preferible por simplicidad (log-loss 0,759, RPS 0,131).
+  \item El contexto previo es el bloque más informativo y su aporte es significativo al inicio del partido; se diluye a medida que el marcador se vuelve determinante. El xG y los tiros aportan una mejora menor que, con 104 partidos, no se puede afirmar con confianza.
+  \item El log-loss mejora durante todo el partido, mientras que la accuracy se estabiliza en torno al 66\,\% desde el minuto 45.
+  \item Los modelos subestiman el empate en los partidos que van empatados al final. El modelo ordinal no lo corrige porque el ancho de su intervalo de empate es fijo.
+\end{enumerate}
+
+Como trabajo futuro proponemos:
+\begin{itemize}
+  \item un modelo ordinal con umbrales que dependan del minuto y de la diferencia de goles, o un modelo de goles restantes como el de \citet{robberechts2021}, que represente de forma natural que un empate tardío tiende a mantenerse;
+  \item agregar tarjetas rojas y una aproximación de la posesión, por ejemplo con la serie \emph{momentum} de FotMob;
+  \item entrenar con partidos de otros torneos de selecciones (Mundiales anteriores, Eurocopa, Copa América), para tener más datos y evaluar la generalización;
+  \item usar checkpoints más finos, minuto a minuto, para capturar el efecto inmediato de los goles.
+\end{itemize}
+
+\paragraph{Reproducibilidad.} El código, las instrucciones y los resultados están en el repositorio del proyecto (\url{https://github.com/Clubbeb/Proyecto-Datos}). Con los datos de Kaggle descargados, \archivo{bash ejecutar\_todo.sh} reproduce todas las tablas y figuras de este informe.
+
+% ======================================================================
+\bibliographystyle{plainnat}
+\bibliography{referencias}
+
+\end{document}
